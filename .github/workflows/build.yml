@@ -1,0 +1,45 @@
+name: Firmware bauen
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: PlatformIO installieren
+        run: pip install platformio
+      - name: Bauen
+        run: pio run -e fio | tee build.log
+      - name: Speicherbelegung
+        run: |
+          grep -E "RAM:|Flash:" build.log | tee size.txt
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          cat size.txt >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+      - name: Dateien bereitstellen
+        run: |
+          VER=$(grep -oP '#define NANO_VERSION\s+"\K[^"]+' src/NanoConfig.h)
+          cp .pio/build/fio/firmware.hex "bGeigieNano-${VER}-build${{ github.run_number }}.hex"
+          echo "VER=$VER" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: bGeigieNano-*.hex
+      - name: Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fw-build-${{ github.run_number }}
+          name: Firmware ${{ env.VER }} (Build ${{ github.run_number }})
+          prerelease: true
+          body_path: size.txt
+          files: bGeigieNano-*.hex
