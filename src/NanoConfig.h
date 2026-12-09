@@ -7,6 +7,9 @@
 
 #define NANO_DEVICE_ID        0000
 #define NANO_VERSION       "1.4.5"
+// Eigene Erweiterung: Kennung nur fuer Display und Bluetooth.
+// NANO_VERSION bleibt unveraendert, weil es in der LOG-Kopfzeile steht (# format=1.4.5nano).
+#define NANO_EXT_VERSION   "1.4.5+1"
 #define NANO_HEADER        "BNRDD"
 #define NANO_CPM_FACTOR        334
 #define NANO_BQM2_FACTOR        37

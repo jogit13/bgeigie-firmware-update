@@ -282,6 +282,151 @@ NanoSetup nanoSetup(OpenLog, config, dose, line, LINE_SZ);
 #endif
 
 // ****************************************************************************
+// Erweiterung 1.4.5+1: Dosisseite ueber den Taster, Status-Zeilen ueber Bluetooth
+// ****************************************************************************
+static bool dose_page = false;            // Dosisseite wird angezeigt
+static unsigned long dose_page_since = 0; // fuer automatische Rueckkehr nach 60 s
+static unsigned long btn_down = 0;        // millis() beim Druecken, 0 = losgelassen
+static byte btn_countdown = 0;            // angezeigte Countdown-Sekunde (0 = keiner)
+static bool btn_done = false;             // Reset in diesem Tastendruck schon ausgefuehrt
+
+#define DOSE_PAGE_TIMEOUT 60000UL
+#define BTN_SHORT_MAX     600UL
+#define BTN_RESET_HOLD    3000UL
+
+/* Haengt *XX an und sendet die Zeile ueber Bluetooth (Serial) */
+static void send_with_checksum(char *buf)
+{
+  byte len = strlen(buf);
+  char chk = checksum(buf+1, len);
+  sprintf_P(buf + len, PSTR("*%02X"), (int)(byte)chk);
+  Serial.println(buf);
+}
+
+/* Akkustand in Prozent wie auf dem Startbildschirm */
+static int battery_percent()
+{
+  int pct = (int)((read_voltage(VOLTAGE_PIN)-30)*12.5) + 20;
+  if (pct < 1) pct = 1;
+  if (pct > 100) pct = 100;
+  return pct;
+}
+
+/* $BNBAT,<Volt>,<Prozent>,<Gesamtdosis uSv>,<Messzeit s> */
+static void send_status_line()
+{
+  dtostrf(read_voltage(VOLTAGE_PIN)/10.0, 0, 2, strbuffer1);
+  dtostrf(dose.total_count / (config.cpm_factor * 60.0), 0, 2, strbuffer);
+  memset(line, 0, LINE_SZ);
+  sprintf_P(line, PSTR("$BNBAT,%s,%d,%s,%lu"), strbuffer1, battery_percent(), strbuffer, dose.total_time);
+  send_with_checksum(line);
+}
+
+#if ENABLE_SSD1306
+/* Dosisseite, 4 Zeilen zu 21 Zeichen. countdown > 0 zeigt den Reset-Countdown */
+static void render_dose_page(byte countdown)
+{
+  unsigned long t = dose.total_time;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+
+  display.setCursor(0, 0);
+  display.print(F("TOTAL DOSE "));
+  dtostrf(dose.total_count / (config.cpm_factor * 60.0), 0, 2, strbuffer);
+  display.print(strbuffer);
+  display.print(F(" uSv"));
+
+  display.setCursor(0, 8);
+  sprintf_P(strbuffer, PSTR("Time %luh%02um"), t / 3600, (unsigned int)((t / 60) % 60));
+  display.print(strbuffer);
+
+  display.setCursor(0, 16);
+  display.print(F("Avg "));
+  dtostrf(t ? (dose.total_count * 60.0 / t) / config.cpm_factor : 0.0, 0, 3, strbuffer);
+  display.print(strbuffer);
+  display.print(F(" Max "));
+  dtostrf(max_count / config.cpm_factor, 0, 3, strbuffer);
+  display.print(strbuffer);
+
+  display.setCursor(0, 24);
+  if (btn_done) {
+    display.setTextColor(BLACK, WHITE);
+    display.print(F("DOSE RESET"));
+  } else if (countdown) {
+    display.setTextColor(BLACK, WHITE);
+    sprintf_P(strbuffer, PSTR("RELEASE TO CANCEL  %d"), countdown);
+    display.print(strbuffer);
+  } else {
+    display.print(F("uSv/h  Hold 3s=reset"));
+  }
+  display.display();
+}
+#endif
+
+/* Taster abfragen: kurz = Dosisseite ein/aus, 3 s halten auf der Dosisseite = Dosis zuruecksetzen */
+static void handle_button()
+{
+#if ENABLE_CUSTOM_FN
+  bool pressed = (digitalRead(CUSTOM_FN_PIN) == LOW);
+  unsigned long now = millis();
+
+  if (pressed) {
+    if (btn_down == 0) { btn_down = now; btn_countdown = 0; btn_done = false; return; }
+    unsigned long held = now - btn_down;
+    if (!dose_page || btn_done || held < BTN_SHORT_MAX) return;
+    if (held >= BTN_RESET_HOLD) {
+      // Gesamtdosis zuruecksetzen und sofort im EEPROM speichern
+      memset(&dose, 0, sizeof(dose));
+#if ENABLE_EEPROM_DOSE
+      EEPROM_writeAnything(BMRDD_EEPROM_DOSE, dose);
+#endif
+      btn_done = true;
+      btn_countdown = 0;
+      dose_page_since = now;
+#if ENABLE_SSD1306
+      render_dose_page(0);
+#endif
+#ifdef LOGALARM_LED_PIN
+      // Bestaetigung: rote LED dreimal blinken
+      for (byte i = 0; i < 3; i++) {
+        digitalWrite(LOGALARM_LED_PIN, HIGH); delay(120);
+        digitalWrite(LOGALARM_LED_PIN, LOW);  delay(120);
+      }
+#endif
+    } else {
+      byte c = 3 - held / 1000;
+      if (c != btn_countdown) {
+        btn_countdown = c;
+#if ENABLE_SSD1306
+        render_dose_page(c);
+#endif
+      }
+    }
+  } else if (btn_down) {
+    unsigned long held = now - btn_down;
+    btn_down = 0;
+    if (btn_done) { btn_done = false; return; }
+    if (held < 30) return; // Prellen ignorieren
+    if (held < BTN_SHORT_MAX) {
+      dose_page = !dose_page;
+      dose_page_since = now;
+#if ENABLE_SSD1306
+      if (dose_page) render_dose_page(0);
+#endif
+    } else if (btn_countdown) {
+      // Countdown abgebrochen
+      btn_countdown = 0;
+      dose_page_since = now;
+#if ENABLE_SSD1306
+      render_dose_page(0);
+#endif
+    }
+  }
+#endif
+}
+
+// ****************************************************************************
 // Setup
 // ****************************************************************************
 void setup()
@@ -365,7 +510,7 @@ void setup()
 
   display.setTextColor(WHITE);
   display.setTextSize(1);
-  sprintf_P(strbuffer, PSTR("Geigie Nano %s"), NANO_VERSION);
+  sprintf_P(strbuffer, PSTR("Geigie Nano %s"), NANO_EXT_VERSION);
   display.setCursor((128-((strlen(strbuffer)+1)*6))/2, 0);
   if (config.type == GEIGIE_TYPE_B) {
     display.print("b");
@@ -412,6 +557,11 @@ void setup()
 
   //Serial.println(availableMemory());
 
+  // Versionszeile ueber Bluetooth: $BNVER,<Version>,<Geraete-ID>
+  memset(line, 0, LINE_SZ);
+  sprintf_P(line, PSTR("$BNVER,%s,%04d"), NANO_EXT_VERSION, config.device_id);
+  send_with_checksum(line);
+
 }
 
 
@@ -456,6 +606,7 @@ void loop()
   // For GPS_INTERVAL we work on parsing GPS sentences
   for (unsigned long start = millis(); (elapsedTime(start) < GPS_INTERVAL) and !IS_READY;)
   {
+    handle_button();
 #if ENABLE_STATIC_GPS
     for (int i=0; i<2; ++i)
     {
@@ -614,6 +765,9 @@ void loop()
       //digitalWrite(LOGALARM_LED_PIN, LOW);
 #endif
 #endif
+
+      // jede Minute Akku und Gesamtdosis ueber Bluetooth senden
+      if (reg_index == 0) send_status_line();
   }
 
 
@@ -1226,7 +1380,12 @@ if (config.type == GEIGIE_TYPE_X){
   display.drawRect(116, offset+0, 12, 7, WHITE);
   display.fillRect(118, offset+2, battery, 3, WHITE);
 }
-  display.display();
+  if (dose_page && (millis() - dose_page_since > DOSE_PAGE_TIMEOUT) && btn_down == 0)
+    dose_page = false; // nach 60 s automatisch zurueck
+  if (dose_page)
+    render_dose_page(btn_countdown);
+  else
+    display.display();
 #endif
 
   // Display items toggling

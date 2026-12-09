@@ -16,7 +16,13 @@ Vorab-Release ab. Die Speicherbelegung steht in der Zusammenfassung des Builds.
 3. **Vorher die aktuelle Firmware sichern** (avrdude, Lesen des Flash).
 4. Neue `.hex` mit avrdude schreiben (Fio-Bootloader, 57600 Baud).
 
-## Geplante Änderungen
-- Akkustand über Bluetooth: `$BNBAT,<Volt>,<Prozent>*CS`
-- Firmware-Version beim Start über Bluetooth
-- Funktion für den bisher unbelegten Taster (D3)
+## Änderungen in 1.4.5+1
+- **Taster (D3) kurz drücken:** Dosisseite ein/aus – Gesamtdosis (µSv, 2 Nachkommastellen), Messzeit seit
+  dem letzten Zurücksetzen, mittlere Dosisleistung, Maximum seit dem Einschalten. Springt nach 60 s
+  automatisch zur normalen Anzeige zurück. Aufzeichnung und Bluetooth laufen normal weiter.
+- **Taster 3 s halten (nur auf der Dosisseite):** Gesamtdosis zurücksetzen. Countdown auf dem Display,
+  Loslassen bricht ab. Bestätigung: „DOSE RESET“ und rote LED blinkt dreimal.
+- **Bluetooth, jede Minute:** `$BNBAT,<Volt>,<Prozent>,<Gesamtdosis µSv>,<Messzeit s>*CS`
+- **Bluetooth, beim Start:** `$BNVER,<Version>,<Geräte-ID>*CS`
+- Startbildschirm zeigt „1.4.5+1“. Die LOG-Kopfzeile bleibt `# format=1.4.5nano`, damit Safecast die Dateien
+  wie bisher annimmt.
